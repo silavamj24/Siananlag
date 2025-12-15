@@ -1,0 +1,370 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width,initial-scale=1" />
+  <title>File Organizer — Demo</title>
+  <link rel="stylesheet" href="style.css">
+</head>
+<body>
+<div class="app" role="application">
+
+  <aside class="sidebar">
+    <div class="logo">📁 File Organizer</div>
+    <div class="muted">Organize your files visually — demo UI</div>
+    <div style="height:8px"></div>
+    <div class="categories" id="categories"></div>
+    <div style="flex:1"></div>
+    <div style="font-size:12px; color:var(--muted)">Tip: drag files between folders visually. This demo doesn't touch your disk.</div>
+  </aside>
+
+  <main class="main">
+    <div class="toolbar">
+      <div class="upload">
+        <label class="btn" for="fileInput">+ Add files</label>
+        <input id="fileInput" type="file" multiple />
+        <div class="folders" id="folders" aria-hidden="true"></div>
+      </div>
+      <div class="search">
+        <input placeholder="Search filename..." id="searchInput" />
+      </div>
+    </div>
+
+    <div class="sort">
+      <select id="sortSelect">
+        <option value="name-asc">Name A–Z</option>
+        <option value="name-desc">Name Z–A</option>
+        <option value="size-asc">Size ↑</option>
+        <option value="size-desc">Size ↓</option>
+        <option value="ext-asc">File Type</option>
+      </select>
+    </div>
+
+    <section style="flex:1; overflow:auto; padding-bottom:8px">
+      <div id="files" class="files"></div>
+      <div id="empty" class="empty" style="display:none">No files — add some using <strong>+ Add files</strong>.</div>
+    </section>
+  </main>
+</div>
+
+<script>
+
+/* ---------------- Configuration ---------------- */
+const extMap = {
+  'jpg':'Images','jpeg':'Images','png':'Images','gif':'Images','svg':'Images',
+  'pdf':'Documents','doc':'Documents','docx':'Documents','txt':'Documents','md':'Documents',
+  'mp4':'Videos','mov':'Videos','mkv':'Videos','avi':'Videos',
+  'mp3':'Audio','wav':'Audio','flac':'Audio',
+  'zip':'Archives','rar':'Archives','7z':'Archives',
+  'html':'Code','css':'Code','js':'Code','py':'Code','java':'Code'
+};
+
+const defaultCategories = ['Images','Documents','Videos','Audio','Code','Others','Archives'];
+
+/* ---------------- State ---------------- */
+let files = [];
+let folderCounts = {};
+
+/* ---------------- Helpers ---------------- */
+function uid(){ return Math.random().toString(36).slice(2,9); }
+function extOf(name){ const m = name.split('.'); return m.length>1? m.pop().toLowerCase(): '' }
+function formatBytes(bytes){
+  if(!bytes) return '0 B';
+  const sizes=['B','KB','MB','GB','TB'];
+  const i=Math.floor(Math.log(bytes)/Math.log(1024));
+  return Math.round(bytes/Math.pow(1024,i))+' '+sizes[i];
+}
+
+/* ---------------- DOM refs ---------------- */
+const filesEl = document.getElementById('files');
+const emptyEl = document.getElementById('empty');
+const categoriesEl = document.getElementById('categories');
+const foldersEl = document.getElementById('folders');
+const fileInput = document.getElementById('fileInput');
+const searchInput = document.getElementById('searchInput');
+
+/* ---------------- Category Rendering ---------------- */
+function renderCategories(){
+  categoriesEl.innerHTML = '';
+  foldersEl.innerHTML = '';
+
+  defaultCategories.forEach((cat,i)=>{
+    const el = document.createElement('div');
+    el.className='cat';
+    el.dataset.cat=cat;
+    if(i===0) el.classList.add('active');
+
+    el.innerHTML = `
+      <div class="dot"></div>
+      <div style="flex:1">${cat}</div>
+      <div style="color:var(--muted); font-size:12px" id="c-${cat}">0</div>
+    `;
+
+    el.addEventListener('click', ()=>{
+      document.querySelectorAll('.cat').forEach(c=>c.classList.remove('active'));
+      el.classList.add('active');
+      filterFiles();
+    });
+
+    categoriesEl.appendChild(el);
+
+    const f = document.createElement('div');
+    f.className='folder';
+    f.innerHTML = `<div style="font-size:12px">${cat}</div><div class="count" id="f-${cat}">0</div>`;
+    f.addEventListener('click', ()=>{
+      document.querySelectorAll('.cat').forEach(c=>c.classList.remove('active'));
+      const catEl = document.querySelector(`.cat[data-cat="${cat}"]`);
+      if(catEl){
+        catEl.classList.add('active');
+        filterFiles();
+      }
+    });
+    foldersEl.appendChild(f);
+  });
+}
+
+renderCategories();
+
+/* ---------------- ⭐ Auto sort for Documents ---------------- */
+function sortDocuments() {
+  const docs = files.filter(f => f.category === "Documents");
+  docs.sort((a, b) => a.name.localeCompare(b.name));
+}
+
+/* ---------------- ⭐ MAIN SORT FUNCTION (A-Z, Z-A, size, ext) ---------------- */
+function applySort(list) {
+  const mode = document.getElementById("sortSelect").value;
+
+  switch (mode) {
+
+    case "name-asc":
+      return list.sort((a, b) => a.name.localeCompare(b.name));
+
+    case "name-desc":
+      return list.sort((a, b) => b.name.localeCompare(a.name));
+
+    case "size-asc":
+      return list.sort((a, b) => a.size - b.size);
+
+    case "size-desc":
+      return list.sort((a, b) => b.size - a.size);
+
+    case "ext-asc":
+      return list.sort((a, b) => a.ext.localeCompare(b.ext));
+  }
+
+  return list;
+}
+
+/* ---------------- File Rendering ---------------- */
+function renderFiles(){
+  filesEl.innerHTML='';
+  const query = searchInput.value.trim().toLowerCase();
+  const activeCat = document.querySelector('.cat.active')?.dataset.cat || '';
+
+  let filtered = files.filter(f=>
+    (activeCat ? f.category===activeCat : true) &&
+    (!query || f.name.toLowerCase().includes(query))
+  );
+
+  // ⭐ Apply sorting selection
+  applySort(filtered);
+
+  emptyEl.style.display = filtered.length===0 ? 'block':'none';
+
+  folderCounts = {};
+  defaultCategories.forEach(c=>{
+    folderCounts[c] = files.filter(f => f.category === c).length;
+  });
+
+  filtered.forEach(f=>{
+
+    const card = document.createElement('div');
+    card.className='file';
+    card.draggable=true;
+    card.dataset.id=f.id;
+
+    const icon = document.createElement('div');
+    icon.className='icon';
+    icon.textContent = f.ext.toUpperCase() || 'FILE';
+
+    const meta = document.createElement('div');
+    meta.className='meta';
+    meta.appendChild(icon);
+
+    const info = document.createElement('div');
+    info.style.flex='1';
+    info.innerHTML = `
+      <div class="filename">${f.name}</div>
+      <div class="ext">.${f.ext} • ${f.sizeDisplay}</div>
+      <div class="suggest">Suggested: ${f.suggested}</div>
+    `;
+    meta.appendChild(info);
+
+    const actions = document.createElement('div');
+    actions.className='actions';
+
+    const toDrop = document.createElement('select');
+    defaultCategories.forEach(c=>{
+      const o = document.createElement('option');
+      o.value=c;
+      o.textContent=c;
+      if(c===f.category) o.selected=true;
+      toDrop.appendChild(o);
+    });
+
+    toDrop.addEventListener('change', e=>{
+      moveFileTo(f.id, e.target.value);
+    });
+
+    actions.appendChild(toDrop);
+
+    const openBtn = document.createElement('button');
+    openBtn.className='btn';
+    openBtn.textContent='Open';
+    openBtn.addEventListener('click', ()=> window.open(URL.createObjectURL(f.file)));
+    actions.appendChild(openBtn);
+
+    const del = document.createElement('button');
+    del.className='btn';
+    del.textContent='Remove';
+    del.addEventListener('click', ()=> removeFile(f.id));
+    actions.appendChild(del);
+
+    card.appendChild(meta);
+    card.appendChild(actions);
+    filesEl.appendChild(card);
+
+    card.addEventListener('dragstart', e=>{
+      e.dataTransfer.setData('text/plain', f.id);
+      card.style.opacity='0.6';
+    });
+
+    card.addEventListener('dragend', ()=>{ card.style.opacity='1'; });
+  });
+
+  defaultCategories.forEach(c=>{
+    const el=document.getElementById('c-'+c);
+    const fe=document.getElementById('f-'+c);
+    if(el) el.textContent = folderCounts[c] || 0;
+    if(fe) fe.textContent = folderCounts[c] || 0;
+  });
+}
+
+/* ---------------- File Management ---------------- */
+function moveFileTo(id, cat){
+  const fi = files.find(x=>x.id===id);
+  if(fi){
+    fi.category = cat;
+
+    if (cat === "Documents") sortDocuments(); // auto sort docs
+
+    renderFiles();
+  }
+}
+
+function removeFile(id){
+  const fi = files.find(x=>x.id===id);
+  if(fi){
+    if(fi.category !== 'Archives'){
+      fi.category = 'Archives';
+    } else {
+      files = files.filter(x=>x.id!==id);
+    }
+    renderFiles();
+  }
+}
+
+/* ---------------- Upload ---------------- */
+fileInput.addEventListener('change', ev=>{
+  const list = Array.from(ev.target.files || []);
+
+  list.forEach(f=>{
+    const name = f.name;
+    const ext = extOf(name);
+    const suggested = extMap[ext] || 'Others';
+
+    files.push({
+      id: uid(),
+      name,
+      ext: ext || '',
+      size: f.size || 0,
+      sizeDisplay: formatBytes(f.size||0),
+      category: suggested,
+      suggested,
+      file: f
+    });
+
+    if (suggested === "Documents") sortDocuments();
+  });
+
+  renderFiles();
+  fileInput.value='';
+});
+
+/* ---------------- Search ---------------- */
+searchInput.addEventListener('input', ()=> renderFiles());
+
+/* ---------------- Sorting dropdown listener ---------------- */
+document.getElementById("sortSelect").addEventListener("change", ()=> renderFiles());
+
+/* ---------------- Drag to folder chips ---------------- */
+foldersEl.addEventListener('dragover', e=> e.preventDefault());
+foldersEl.addEventListener('drop', e=>{
+  const id = e.dataTransfer.getData('text/plain');
+  const x = e.clientX;
+  const y = e.clientY;
+  const element = document.elementFromPoint(x, y);
+  const folder = element.closest('.folder');
+  if(folder){
+    const cat = folder.querySelector('div').textContent;
+    moveFileTo(id, cat);
+  }
+});
+
+/* ---------------- Demo Seed ---------------- */
+function seedDemo(){
+  const demo = ['proposal.docx','family-photo.jpg','song.mp3','movie.mp4','notes.txt','archive.zip','portfolio.html','script.js'];
+  demo.forEach(n=>{
+    const ex = extOf(n);
+    const s = extMap[ex]||'Others';
+    files.push({
+      id:uid(),
+      name:n,
+      ext:ex,
+      size: Math.floor(Math.random()*2000000),
+      sizeDisplay: formatBytes(Math.floor(Math.random()*2000000)),
+      category:s,
+      suggested:s
+    });
+  });
+
+  sortDocuments();
+  renderFiles();
+}
+
+seedDemo();
+
+/* ---------------- Utility ---------------- */
+function filterFiles(){ renderFiles(); }
+
+function downloadState(){
+  const blob = new Blob([JSON.stringify(files, null, 2)],{type:'application/json'});
+  const url = URL.createObjectURL(blob);
+  const a = document.createElement('a');
+  a.href=url;
+  a.download='file-organization.json';
+  a.click();
+  URL.revokeObjectURL(url);
+}
+
+window.addEventListener('keydown', (e)=>{
+  if(e.ctrlKey && e.key.toLowerCase()==='d'){
+    e.preventDefault();
+    downloadState();
+  }
+});
+
+</script>
+</body>
+</html>
